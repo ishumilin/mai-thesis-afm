@@ -1,0 +1,371 @@
+! ==============================================================================
+! ANSYS APDL Script: Parametric Simulation of AFM Cantilever Elasticity
+! ------------------------------------------------------------------------------
+! Description:
+!   This script simulates the bending of an AFM cantilever attached to a flexible
+!   base. It performs a parametric study varying:
+!     1. Base Young's Modulus (Eb)
+!     2. Cantilever Width (cw)
+!     3. Cantilever Height (ch)
+!
+!   The goal is to determine the "elastic fixing coefficient" by analyzing
+!   the deflection under a point load.
+! ==============================================================================
+
+/FILNAME,file
+/TITLE, AFM Cantilever Elasticity Parametric Study
+FINISH
+/CLEAR
+
+! ==============================================================================
+! 0. PERFORMANCE SETTINGS
+! ==============================================================================
+! Set the number of processors for the solution
+/CONFIG, NPROC, 4
+
+! ==============================================================================
+! 1. PARAMETERS & INITIALIZATION
+! ==============================================================================
+
+! Output File Initialization
+*CFOPEN,simulation_results,txt
+*VWRITE,'Eb_Base','Width','Height','UZ_Tip','MrootY','thetaRoot','kTheta','SvmMax'
+(A10, A10, A10, A10, A10, A10, A10, A10)
+
+! Constant Geometric Parameters (Dimensions in mm or microns - consistent units assumed)
+BL_BASE = 35    ! Base Length
+BW_BASE = 15    ! Base Width
+BH_BASE = 5     ! Base Height
+CL_CANT = 5     ! Cantilever Length
+
+! Constant Material Parameters
+NB_BASE = 0.25  ! Base Poisson's Ratio
+EC_CANT = 1e11  ! Cantilever Young's Modulus
+NC_CANT = 0.25  ! Cantilever Poisson's Ratio
+
+! Load Parameter
+FORCE_Z = -1000 ! Force applied at the tip (Negative Z direction)
+
+! Mesh Parameters
+MESH_GLOB = 1.0 ! Global element size placeholder (refined locally)
+
+! ==============================================================================
+! 2. PARAMETRIC LOOPS
+! ==============================================================================
+
+! Define parameter arrays for iteration
+
+! --- FULL STUDY SETTINGS ---
+*DIM, ARR_EB, ARRAY, 8
+ARR_EB(1) = 1e10
+ARR_EB(2) = 5e10
+ARR_EB(3) = 1e11
+ARR_EB(4) = 2e11
+ARR_EB(5) = 5e11
+ARR_EB(6) = 1e12
+ARR_EB(7) = 1e13
+ARR_EB(8) = 1e14
+N_EB_LOOPS = 8
+
+*DIM, ARR_CW, ARRAY, 5
+ARR_CW(1) = 0.1
+ARR_CW(2) = 0.2
+ARR_CW(3) = 0.5
+ARR_CW(4) = 1.0
+ARR_CW(5) = 2.0
+N_CW_LOOPS = 5
+
+! Define Height Array
+*DIM, ARR_H, ARRAY, 5
+ARR_H(1) = 0.01
+ARR_H(2) = 0.02
+ARR_H(3) = 0.03
+ARR_H(4) = 0.04
+ARR_H(5) = 0.05
+N_CH_LOOPS = 5
+
+! Loop 1: Base Young's Modulus
+*DO, I_EB, 1, N_EB_LOOPS
+    *SET, VAL_EB, ARR_EB(I_EB)
+
+    ! Loop 2: Cantilever Width
+    *DO, I_W, 1, N_CW_LOOPS
+        *SET, VAL_CW, ARR_CW(I_W)
+
+        ! Loop 3: Cantilever Height
+        *DO, I_H, 1, N_CH_LOOPS
+            ! Update current height parameter
+            *SET, VAL_HEIGHT, ARR_H(I_H)
+            
+            ! --- BEGIN SINGLE SIMULATION ---
+            /PREP7
+
+            ! Define Element Type
+            ET,1,SOLID186 ! 3D 20-node Structural Solid
+
+            ! Define Materials
+            ! Material 1: Base
+            MP,EX,1,VAL_EB
+            MP,PRXY,1,NB_BASE
+            
+            ! Material 2: Cantilever
+            MP,EX,2,EC_CANT
+            MP,PRXY,2,NC_CANT
+
+            ! ------------------------------------------------------------------
+            ! Geometry Creation
+            ! ------------------------------------------------------------------
+            
+            ! Base Volume (Material 1)
+            BLOCK, 0, BL_BASE, 0, BW_BASE, 0, BH_BASE
+            
+            ! Cantilever Volume (Material 2)
+            ! Pre-calculate coordinates
+            Y1_CANT = (BW_BASE / 2) - (VAL_CW / 2)
+            Y2_CANT = (BW_BASE / 2) + (VAL_CW / 2)
+            
+            ! Ensure positive thickness check
+            *IF, Y2_CANT, LE, Y1_CANT, THEN
+               Y2_CANT = Y1_CANT + 0.001
+            *ENDIF
+            
+            BLOCK, -CL_CANT, 0, Y1_CANT, Y2_CANT, 0, VAL_HEIGHT
+
+            ! Glue Volumes to ensure continuity
+            VGLUE, ALL
+
+            ! Assign Material Attributes
+            ! Select Base volume (Centroid is positive X)
+            VSEL, S, LOC, X, 0.1, BL_BASE
+            VATT, 1, 1, 1
+            
+            ! Select Cantilever volume (Centroid is negative X)
+            VSEL, S, LOC, X, -CL_CANT, -0.1
+            VATT, 2, 1, 1
+            
+            VSEL, ALL
+
+            ! ------------------------------------------------------------------
+            ! Meshing
+            ! ------------------------------------------------------------------
+            ! Strategy: Mesh Cantilever (fine) first, then Base (coarse)
+            
+            MSHAPE, 1, 3D ! Tetrahedral
+            MSHKEY, 0     ! Free mesh
+            
+            ! 1. Mesh Cantilever (Fine)
+            VSEL, S, LOC, X, -CL_CANT, -0.1
+            ES_CANT = MAX(VAL_HEIGHT, 0.02)
+            ESIZE, ES_CANT
+            VMESH, ALL
+            
+            ! 2. Mesh Base (Coarse)
+            VSEL, S, LOC, X, 0.1, BL_BASE
+            ES_BASE = 1.5
+            ESIZE, ES_BASE
+            VMESH, ALL
+            
+            ! Restore selection
+            VSEL, ALL
+            EPLOT
+
+            ! ------------------------------------------------------------------
+            ! Solution
+            ! ------------------------------------------------------------------
+            /SOL
+            
+            ! Boundary Conditions: Fix the far end of the base (X=BL_BASE)
+            NSEL, S, LOC, X, BL_BASE
+            D, ALL, ALL, 0
+            NSEL, ALL
+            
+            ! Apply Force at the Tip of the Cantilever
+            ! Tip is at X = -CL_CANT
+            NSEL, S, LOC, X, -CL_CANT - 0.01, -CL_CANT + 0.01
+            
+            ! Refine to center Y (Tolerance +/- 0.5)
+            NSEL, R, LOC, Y, (BW_BASE/2) - 0.5, (BW_BASE/2) + 0.5
+            
+            ! Apply force to all selected nodes (distributed)
+            *GET, N_COUNT, NODE, 0, COUNT
+            *IF, N_COUNT, GT, 0, THEN
+                F, ALL, FZ, FORCE_Z / N_COUNT
+            *ELSE
+                ! Fallback: Select ANY node at the tip X
+                NSEL, S, LOC, X, -CL_CANT - 0.1, -CL_CANT + 0.1
+                *GET, N_COUNT, NODE, 0, COUNT
+                F, ALL, FZ, FORCE_Z / N_COUNT
+            *ENDIF
+            
+            NSEL, ALL
+            SOLVE
+            
+            ! ------------------------------------------------------------------
+            ! Post-Processing & Data Extraction
+            ! ------------------------------------------------------------------
+            /POST1
+            
+            ! Extract displacement at the tip (X = -CL_CANT, Y = Center, Z = Top)
+            NSEL, S, LOC, X, -CL_CANT
+            NSEL, R, LOC, Y, BW_BASE/2
+            NSEL, R, LOC, Z, VAL_HEIGHT
+            
+            ! Get the node number of the "tip"
+            NSEL, S, LOC, X, -CL_CANT - 0.01, -CL_CANT + 0.01
+            *GET, N_TIP, NODE, 0, NUM, MIN
+            
+            *GET, UZ_RES, NODE, N_TIP, U, Z
+
+            ! --------------------------------------------------------------
+            ! Calculate derived results: Moment, Rotation, Stiffness, Stress
+            ! --------------------------------------------------------------
+
+            ! 1) Root reaction moment
+            ALLSEL,ALL
+            NSEL, S, LOC, X, BL_BASE
+            *GET, NCOUNT_FIX, NODE, 0, COUNT
+            *IF, NCOUNT_FIX, GT, 0, THEN
+                FSUM
+                *GET, MROOTY, FSUM, 0, ITEM, MY
+            *ELSE
+                MROOTY = 0
+            *ENDIF
+            NSEL, ALL
+
+            ! 2) Root rotation thetaRoot (2-node slope method)
+            DX_THETA = 0.1
+            YMID = (Y1_CANT + Y2_CANT) / 2
+            YTOL = MAX(VAL_CW/2 + 0.05, 0.15)
+            ZTOL = MAX(0.30*VAL_HEIGHT, 0.02)
+
+            ! Node 1
+            NSEL, S, LOC, X, -DX_THETA - 0.20, -DX_THETA + 0.20
+            NSEL, R, LOC, Y, YMID - YTOL, YMID + YTOL
+            NSEL, R, LOC, Z, VAL_HEIGHT - ZTOL, VAL_HEIGHT + ZTOL
+            *GET, NCOUNT_X1, NODE, 0, COUNT
+            *IF, NCOUNT_X1, GT, 0, THEN
+                *GET, N_X1, NODE, 0, NUM, MIN
+                *GET, X_X1, NODE, N_X1, LOC, X
+                *GET, UZ_X1, NODE, N_X1, U, Z
+            *ELSE
+                N_X1 = 0
+                X_X1 = 0
+                UZ_X1 = 0
+            *ENDIF
+
+            ! Node 2
+            X2_THETA = -2 * DX_THETA
+            NSEL, S, LOC, X, X2_THETA - 0.20, X2_THETA + 0.20
+            NSEL, R, LOC, Y, YMID - YTOL, YMID + YTOL
+            NSEL, R, LOC, Z, VAL_HEIGHT - ZTOL, VAL_HEIGHT + ZTOL
+            *GET, NCOUNT_X2, NODE, 0, COUNT
+            *IF, NCOUNT_X2, GT, 0, THEN
+                *GET, N_X2, NODE, 0, NUM, MIN
+                *GET, X_X2, NODE, N_X2, LOC, X
+                *GET, UZ_X2, NODE, N_X2, U, Z
+            *ELSE
+                N_X2 = 0
+                X_X2 = 0
+                UZ_X2 = 0
+            *ENDIF
+            NSEL, ALL
+
+            DX_ACT = X_X2 - X_X1
+            *IF, ABS(DX_ACT), GT, 1e-12, THEN
+                THETAROOT = (UZ_X2 - UZ_X1) / DX_ACT
+            *ELSE
+                THETAROOT = 0
+            *ENDIF
+
+            ! 3) Equivalent rotational stiffness
+            *IF, ABS(THETAROOT), GT, 1e-30, THEN
+                KTHETA = MROOTY / THETAROOT
+            *ELSE
+                KTHETA = 0
+            *ENDIF
+
+            ! 4) Bending Stress Estimation (sigma = M*c/I)
+            *SET, MY_W, ARR_CW(I_W)
+            *SET, MY_H, ARR_H(I_H)
+
+            ! Calculate section modulus factor 6/(w*h^2)
+            *SET,H_SQ,MY_H**2
+            *SET,CALC_DENOM,MY_W*H_SQ
+
+            *IF, CALC_DENOM, GT, 1e-30, THEN
+                *SET,OUT_STRESS,ABS(MROOTY)*6.0/CALC_DENOM
+            *ELSE
+                *SET,OUT_STRESS,0.0
+            *ENDIF
+
+            *SET, KTHETA_ABS, ABS(KTHETA)
+
+            ! Write results to file
+            *VWRITE, VAL_EB, VAL_CW, VAL_HEIGHT, UZ_RES, MROOTY, THETAROOT, KTHETA_ABS, OUT_STRESS
+            (E14.6, 2X, E14.6, 2X, E14.6, 2X, E14.6, 2X, E14.6, 2X, E14.6, 2X, E14.6, 2X, E14.6)
+            
+            ! ==================================================================
+            ! VISUALIZATION BLOCK (IMAGES & ANIMATION)
+            ! ==================================================================
+            
+            ! Initialize Graphics
+            /SHOW, JPEG
+            
+            ! 1. Static Plots for Every Iteration
+            /TITLE, Disp_Eb%VAL_EB%_W%VAL_CW%_H%VAL_HEIGHT%
+            PLNSOL, U, SUM
+            
+            /TITLE, Stress_Eb%VAL_EB%_W%VAL_CW%_H%VAL_HEIGHT%
+            PLNSOL, S, EQV
+            
+            ! 2. Bending Animation (Only for Softest Case: Iteration 1-1-1)
+            *IF, I_EB, EQ, 1, THEN
+               *IF, I_W, EQ, 1, THEN
+                  *IF, I_H, EQ, 1, THEN
+                     
+                     ! Generate 20 frames scaling from 5% to 100% deformation
+                     *DO, FRAME, 1, 20
+                        SCALE = FRAME / 20.0
+                        ! Use DSCALE, 1, SCALE (1 = Factor mode)
+                        ! Note: Factor applies to True Scale? Or Auto?
+                        ! Default is Auto. To force relative growth, we need consistent scaling.
+                        ! Let's assume Auto-Scale of the final result is comfortable.
+                        ! We can simulate "growth" by plotting with increasing factors relative to final.
+                        ! DSCALE, 1, SCALE sets scale factor to SCALE.
+                        
+                        /DSCALE, 1, SCALE
+                        /TITLE, Bending_Anim_Frame_%FRAME%
+                        PLNSOL, U, SUM
+                     *ENDDO
+                     
+                     ! Reset DSCALE to Auto
+                     /DSCALE, 1, 1
+                  *ENDIF
+               *ENDIF
+            *ENDIF
+            
+            /SHOW, CLOSE
+            
+            ! Clean up for next loop
+            FINISH
+            
+            ! Switch to PREP7 to delete geometry for next iteration
+            /PREP7
+            ALLSEL, ALL
+            VCLEAR, ALL
+            ACLEAR, ALL
+            LCLEAR, ALL
+            KCLEAR, ALL
+            
+            VDELE, ALL, , , 1
+            ADELE, ALL, , , 1
+            LDELE, ALL, , , 1
+            KDELE, ALL
+            
+            ! --- END SINGLE SIMULATION ---
+            
+        *ENDDO
+    *ENDDO
+*ENDDO
+
+*CFCLOSE
