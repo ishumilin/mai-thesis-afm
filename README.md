@@ -147,5 +147,9 @@ The simulation also evaluates the maximum Von Mises stress at the cantilever roo
 ## 6. Usage
 
 ### Prerequisites
-- **ANSYS Mechanical APDL 12 or 13**
-- **Wolfram Mathematica 9**
+- ANSYS Mechanical APDL 13
+- Wolfram Mathematica 9
+
+## 7. License
+
+This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
